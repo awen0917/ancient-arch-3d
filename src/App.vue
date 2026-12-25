@@ -19,6 +19,7 @@ const timeOfDay = ref<TimeOfDay>('dusk')
 const weather = ref<Weather>('clear')
 const cameraPreset = ref<CameraPreset>('hero')
 const activeHotspot = ref('')
+const narrationActive = ref(false)
 const atlasOpen = ref(false)
 
 const eraBounds: Record<string, [number, number]> = {
@@ -113,7 +114,7 @@ function pickRoof(id: string) {
 
       <ViewerStage
         :architecture="current" :explode="explode" :time-of-day="timeOfDay" :weather="weather"
-        :camera-preset="cameraPreset" :active-hotspot="activeHotspot"
+        :camera-preset="cameraPreset" :active-hotspot="activeHotspot" :narration-active="narrationActive"
         @update:explode="explode = $event" @update:time-of-day="timeOfDay = $event"
         @update:weather="weather = $event"
         @update:camera-preset="cameraPreset = $event" @hotspot="activeHotspot = $event"
@@ -121,7 +122,7 @@ function pickRoof(id: string) {
 
       <StructurePanel
         :architecture="current" :active-hotspot="activeHotspot" :explode="explode"
-        @hotspot="activeHotspot = $event"
+        @hotspot="activeHotspot = $event" @update:narration-active="narrationActive = $event"
       />
 
       <Transition name="fade">

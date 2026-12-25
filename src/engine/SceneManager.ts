@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import type { BuiltArchitecture, LayerId } from './ArchitectureFactory'
 import { unitOffsetFor } from './explode'
 import { groundTexture, contactShadowTexture } from './textures'
+import { SurfaceWeatherEffects } from './weatherEffects'
 
 export type CameraPreset = 'hero' | 'front' | 'side' | 'top' | 'detail'
 export type TimeOfDay = 'day' | 'dusk' | 'night'
@@ -93,6 +94,8 @@ export class SceneManager {
   private rainSeeds: Float32Array
   private snowSeeds: Float32Array
   private mistSeeds: Float32Array
+  private surfaceFx: SurfaceWeatherEffects | null = null
+  private roofMats: { mat: THREE.MeshStandardMaterial; roughness: number; metalness: number }[] = []
   private guideLines: THREE.LineSegments
   private baseDist = 20
   private baseLookY = 4
@@ -313,6 +316,9 @@ export class SceneManager {
   }
 
   setArchitecture(built: BuiltArchitecture): void {
+    this.surfaceFx?.dispose()
+    this.surfaceFx = null
+    this.roofMats = []
     if (this.built) {
       this.scene.remove(this.built.root)
       this.built.root.traverse(o => {
@@ -325,6 +331,18 @@ export class SceneManager {
     this.explodeCurrent = 0
     this.explodeTarget = 0
     this.explode = 0
+
+    // 表面雨雪效果 + 屋面材质湿润基底
+    this.surfaceFx = new SurfaceWeatherEffects(built.root, built.plan.units)
+    const seen = new Set<THREE.MeshStandardMaterial>()
+    built.layers.roof.traverse(o => {
+      const m = o as THREE.Mesh
+      if (m.material instanceof THREE.MeshStandardMaterial && !seen.has(m.material)) {
+        seen.add(m.material)
+        this.roofMats.push({ mat: m.material, roughness: m.material.roughness, metalness: m.material.metalness })
+      }
+    })
+    this.applyRoofWetness()
 
     // 相机只按主体建筑取景，配景不参与构图计算
     const box = new THREE.Box3()
@@ -452,6 +470,16 @@ export class SceneManager {
     this.rain.visible = w.rain
     this.snow.visible = w.snow
     this.mist.visible = w.mist
+    this.applyRoofWetness()
+  }
+
+  private applyRoofWetness(): void {
+    const wet = this.weather === 'rain' ? 1 : 0
+    for (const item of this.roofMats) {
+      item.mat.roughness = item.roughness * (1 - wet * 0.62)
+      item.mat.metalness = item.metalness + wet * 0.22
+      item.mat.envMapIntensity = 0.42 + wet * 0.55
+    }
   }
 
   applyTimeOfDay(t: TimeOfDay): void {
@@ -518,6 +546,11 @@ export class SceneManager {
     this.dust.rotation.y = t * 0.006
     this.dust.position.y = Math.sin(t * 0.2) * 0.12
     this.updateWeather(dt, t)
+    this.surfaceFx?.update(dt, {
+      snow: this.weather === 'snow',
+      rain: this.weather === 'rain',
+      explode: this.explodeCurrent,
+    })
     this.controls.update()
     this.renderer.render(this.scene, this.camera)
   }
@@ -581,6 +614,8 @@ export class SceneManager {
   dispose(): void {
     cancelAnimationFrame(this.raf)
     window.removeEventListener('resize', this.onResize)
+    this.surfaceFx?.dispose()
+    this.surfaceFx = null
     this.controls.dispose()
     this.renderer.dispose()
     if (this.renderer.domElement.parentElement === this.container) {

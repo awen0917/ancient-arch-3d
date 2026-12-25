@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import type { Architecture } from '@/types'
 import { LAYER_LABELS, type LayerId } from '@/engine/ArchitectureFactory'
 import { systemName, roofName } from '@/data/atlas'
@@ -10,11 +10,13 @@ const props = defineProps<{
   activeHotspot: string
   explode: number
 }>()
-const emit = defineEmits<{ hotspot: [id: string] }>()
+const emit = defineEmits<{ hotspot: [id: string]; 'update:narrationActive': [v: boolean] }>()
 
 const chapter = ref(0)
 const tts = useNarration()
 const { supported, speaking, paused, index, rate, voices, voiceIndex } = tts
+watch(speaking, v => emit('update:narrationActive', v))
+onBeforeUnmount(() => emit('update:narrationActive', false))
 
 watch(() => props.architecture?.id, () => {
   chapter.value = 0
@@ -43,6 +45,17 @@ function cycleRate() {
   const steps = [0.8, 0.92, 1.05, 1.2]
   const i = steps.findIndex(r => Math.abs(r - rate.value) < 0.01)
   tts.setRate(steps[(i + 1) % steps.length])
+}
+function voiceLabel(name: string): string {
+  return name
+    .replace(/^Microsoft\s+/i, '')
+    .replace(/\s*Online\s*\(Natural\)/i, '')
+    .replace(/\s*-\s*Chinese.*$/i, '')
+    .replace(/\s*-\s*中文.*$/i, '')
+    .trim() || name
+}
+function onVoiceChange(e: Event) {
+  tts.setVoice(Number((e.target as HTMLSelectElement).value))
 }
 </script>
 
@@ -102,7 +115,12 @@ function cycleRate() {
             <button title="下一章" @click="tts.next(architecture.id)">⏭</button>
             <button title="停止" @click="tts.cancel()">■</button>
             <button class="rate" title="语速" @click="cycleRate">{{ rate.toFixed(2) }}×</button>
-            <button v-if="voices.length > 1" class="voice" title="切换音色" @click="tts.cycleVoice()">音色 {{ voiceIndex + 1 }}</button>
+            <select
+              v-if="voices.length > 1" class="voice" :value="voiceIndex" title="选择朗读音色"
+              @change="onVoiceChange"
+            >
+              <option v-for="(v, i) in voices" :key="i" :value="i" :title="v.name">{{ voiceLabel(v.name) }}</option>
+            </select>
           </div>
         </div>
         <div v-else class="player fallback">当前浏览器不支持语音合成</div>
@@ -206,6 +224,15 @@ function cycleRate() {
 .player-ctrl button { flex: 1; padding: 3px 0; font-size: 10px; color: var(--muted); border: 1px solid rgba(206,172,108,.1); transition: all .18s; }
 .player-ctrl button:hover { color: var(--gold); border-color: var(--line-strong); }
 .player-ctrl .rate, .player-ctrl .voice { font-size: 9px; }
+.player-ctrl select.voice {
+  flex: 1.5; min-width: 0; padding: 3px 2px;
+  font-size: 9px; color: var(--muted);
+  background: rgba(206,172,108,.04);
+  border: 1px solid rgba(206,172,108,.1); border-radius: 0;
+  outline: none; cursor: pointer; text-overflow: ellipsis;
+}
+.player-ctrl select.voice:hover { color: var(--gold); border-color: var(--line-strong); }
+.player-ctrl select.voice option { background: var(--panel-solid); color: var(--text); }
 .player.fallback { font-size: 10px; color: var(--muted); text-align: center; }
 .chapters { display: flex; flex-direction: column; gap: 5px; }
 .chapter { display: flex; gap: 11px; text-align: left; padding: 10px 10px; border: 1px solid transparent; border-left: 2px solid rgba(206,172,108,.14); transition: all .22s; }

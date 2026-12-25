@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { Architecture } from '@/types'
 import { SceneManager, type CameraPreset, type TimeOfDay, type Weather } from '@/engine/SceneManager'
 import { buildArchitecture, type BuiltArchitecture, type LayerId } from '@/engine/ArchitectureFactory'
+import { AmbientMusic } from '@/engine/ambientMusic'
 import { categoryName, roofName, regionName } from '@/data/atlas'
 
 const props = defineProps<{
@@ -12,6 +13,7 @@ const props = defineProps<{
   weather: Weather
   cameraPreset: CameraPreset
   activeHotspot: string
+  narrationActive: boolean
 }>()
 
 const emit = defineEmits<{
@@ -25,6 +27,10 @@ const emit = defineEmits<{
 const host = ref<HTMLDivElement | null>(null)
 let scene: SceneManager | null = null
 let current: BuiltArchitecture | null = null
+const music = new AmbientMusic()
+const musicOn = ref(false)
+const moodLabel = ref('')
+function syncMood() { moodLabel.value = music.moodLabel }
 let raf = 0
 
 const presets: { id: CameraPreset; label: string }[] = [
@@ -68,12 +74,15 @@ onMounted(() => {
   scene.setCameraPreset(props.cameraPreset)
   scene.applyTimeOfDay(props.timeOfDay)
   scene.applyWeather(props.weather)
+  music.setScene(props.architecture, props.weather, props.timeOfDay)
+  syncMood()
   if (props.architecture) load(props.architecture)
   tick()
 })
 
 onBeforeUnmount(() => {
   cancelAnimationFrame(raf)
+  music.dispose()
   scene?.dispose()
   scene = null
 })
@@ -84,16 +93,33 @@ function load(a: Architecture) {
   scene.setArchitecture(current)
 }
 
-watch(() => props.architecture, a => { if (a) load(a) })
+watch(() => props.architecture, a => {
+  if (a) load(a)
+  music.setScene(a, props.weather, props.timeOfDay)
+  syncMood()
+})
 watch(() => props.explode, v => { if (scene) scene.explode = v })
-watch(() => props.timeOfDay, v => scene?.applyTimeOfDay(v))
-watch(() => props.weather, v => scene?.applyWeather(v))
+watch(() => props.timeOfDay, v => {
+  scene?.applyTimeOfDay(v)
+  music.setScene(props.architecture, props.weather, v)
+  syncMood()
+})
+watch(() => props.weather, v => {
+  scene?.applyWeather(v)
+  music.setScene(props.architecture, v, props.timeOfDay)
+  syncMood()
+})
 watch(() => props.cameraPreset, v => scene?.setCameraPreset(v))
+watch(() => props.narrationActive, v => music.setDucked(v))
 watch(() => props.activeHotspot, id => {
   const h = props.architecture?.hotspots.find(x => x.id === id)
   if (h && scene) scene.focusPoint(h.position)
 })
 
+function toggleMusic() {
+  musicOn.value = !musicOn.value
+  void music.setEnabled(musicOn.value)
+}
 function cycleTime() {
   const i = times.findIndex(t => t.id === props.timeOfDay)
   emit('update:timeOfDay', times[(i + 1) % times.length].id)
@@ -134,6 +160,10 @@ function pickHotspot(id: string) {
         <button class="btn sm" @click="cycleTime">
           <span class="time-icon">{{ times.find(t => t.id === timeOfDay)?.icon }}</span>
           {{ times.find(t => t.id === timeOfDay)?.label }}
+        </button>
+        <button class="btn sm music-btn" :class="{ active: musicOn }" :title="musicOn ? '关闭配乐' : '开启意境配乐'" @click="toggleMusic">
+          <span class="music-icon">{{ musicOn ? '♫' : '♪' }}</span>
+          <span class="mood-text">{{ moodLabel }}</span>
         </button>
       </div>
     </div>
@@ -216,7 +246,10 @@ function pickHotspot(id: string) {
 .tool-group.right { margin-left: auto; }
 .time-icon { font-size: 14px; line-height: 1; }
 .weather-btn { font-size: 13px; line-height: 1; }
-@media (max-width: 920px) { .tool-group.right .tool-label { display: none; } }
+.music-btn { gap: 5px; }
+.music-icon { font-size: 13px; line-height: 1; }
+.mood-text { font-family: var(--serif); letter-spacing: .06em; }
+@media (max-width: 920px) { .tool-group.right .tool-label, .mood-text { display: none; } }
 
 .layer-tag {
   position: absolute;

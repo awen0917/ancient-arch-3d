@@ -102,9 +102,9 @@ export function useNarration() {
       if (wasPaused) { window.speechSynthesis.pause(); paused.value = true }
     }
   }
-  function cycleVoice() {
-    if (!voices.value.length) return
-    voiceIndex.value = (voiceIndex.value + 1) % voices.value.length
+  function setVoice(i: number) {
+    if (i < 0 || i >= voices.value.length) return
+    voiceIndex.value = i
     if (speaking.value) speakAt(index.value, currentId)
   }
 
@@ -115,6 +115,6 @@ export function useNarration() {
 
   return {
     supported, speaking, paused, index, rate, voices, voiceIndex,
-    play, toggle, next, prev, cancel, setRate, cycleVoice,
+    play, toggle, next, prev, cancel, setRate, setVoice,
   }
 }
