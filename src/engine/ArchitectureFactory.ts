@@ -496,7 +496,7 @@ function buildPagoda(a: Architecture, L: Record<LayerId, THREE.Group>, P: Palett
 
 // ---------------------------------------------------------------- 楼阁（滕王阁）
 function buildPavilion(a: Architecture, L: Record<LayerId, THREE.Group>, P: Palette): void {
-  const floors = Math.min(3, a.stories)
+  const floors = Math.min(3, a.stories ?? 3)
   for (let f = 0; f < floors; f++) {
     const w = 8.6 - f * 1.15
     const d = 6.4 - f * 0.8
