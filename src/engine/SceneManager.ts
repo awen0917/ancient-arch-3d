@@ -7,6 +7,7 @@ import { groundTexture, contactShadowTexture } from './textures'
 
 export type CameraPreset = 'hero' | 'front' | 'side' | 'top' | 'detail'
 export type TimeOfDay = 'day' | 'dusk' | 'night'
+export type Weather = 'clear' | 'rain' | 'snow' | 'fog'
 
 interface CameraTarget {
   pos: THREE.Vector3
@@ -28,6 +29,38 @@ const LIGHTING: Record<TimeOfDay, {
   day: { skyTop: 0x182736, skyBottom: 0x6f6a5c, sun: 0xfff1d8, sunIntensity: 3.1, ambient: 0xbfd4e8, ambientIntensity: 1.25, rim: 0x8fb4d8, fog: 0x2b2d2e, dust: 0.55 },
   dusk: { skyTop: 0x241c2b, skyBottom: 0xb06238, sun: 0xffb06a, sunIntensity: 2.7, ambient: 0x9c7690, ambientIntensity: 0.95, rim: 0xff9a5c, fog: 0x3a2a28, dust: 0.85 },
   night: { skyTop: 0x080c18, skyBottom: 0x1b2636, sun: 0x9fb8e8, sunIntensity: 0.85, ambient: 0x4c6288, ambientIntensity: 0.55, rim: 0xffc982, fog: 0x11151f, dust: 0.4 },
+}
+
+/** 天气对昼夜氛围的调制：与 TimeOfDay 正交叠加 */
+const WEATHER: Record<Weather, {
+  skyMix: number; skyTop: number; skyBottom: number
+  fogMix: number; fogColor: number; fogDensity: number
+  sunFactor: number; ambientFactor: number; rimFactor: number
+  exposure: number; dustFactor: number
+  rain: boolean; snow: boolean; mist: boolean
+}> = {
+  clear: { skyMix: 0, skyTop: 0, skyBottom: 0, fogMix: 0, fogColor: 0, fogDensity: 0.012, sunFactor: 1, ambientFactor: 1, rimFactor: 1, exposure: 0, dustFactor: 1, rain: false, snow: false, mist: false },
+  rain:  { skyMix: 0.62, skyTop: 0x2c3540, skyBottom: 0x56616b, fogMix: 0.6, fogColor: 0x4a545e, fogDensity: 0.028, sunFactor: 0.5, ambientFactor: 0.85, rimFactor: 0.45, exposure: -0.08, dustFactor: 0, rain: true, snow: false, mist: true },
+  snow:  { skyMix: 0.58, skyTop: 0x6b7682, skyBottom: 0xb7c0c8, fogMix: 0.58, fogColor: 0xaab4be, fogDensity: 0.022, sunFactor: 0.72, ambientFactor: 1.08, rimFactor: 0.6, exposure: 0.02, dustFactor: 0, rain: false, snow: true, mist: true },
+  fog:   { skyMix: 0.74, skyTop: 0x8d8b84, skyBottom: 0xc2bdb2, fogMix: 0.8, fogColor: 0xb9b3a6, fogDensity: 0.048, sunFactor: 0.45, ambientFactor: 0.92, rimFactor: 0.35, exposure: -0.02, dustFactor: 0, rain: false, snow: false, mist: true },
+}
+
+const RAIN_COUNT = 1000
+const SNOW_COUNT = 900
+const MIST_COUNT = 70
+const WEATHER_SPAN = 20
+
+function softDiscTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas')
+  c.width = c.height = 64
+  const ctx = c.getContext('2d')!
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32)
+  g.addColorStop(0, 'rgba(255,255,255,1)')
+  g.addColorStop(0.45, 'rgba(255,255,255,0.8)')
+  g.addColorStop(1, 'rgba(255,255,255,0)')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, 64, 64)
+  return new THREE.CanvasTexture(c)
 }
 
 export class SceneManager {
@@ -53,6 +86,13 @@ export class SceneManager {
   private explodeCurrent = 0
   private autoRotate = true
   private timeOfDay: TimeOfDay = 'dusk'
+  private weather: Weather = 'clear'
+  private rain: THREE.LineSegments
+  private snow: THREE.Points
+  private mist: THREE.Points
+  private rainSeeds: Float32Array
+  private snowSeeds: Float32Array
+  private mistSeeds: Float32Array
   private guideLines: THREE.LineSegments
   private baseDist = 20
   private baseLookY = 4
@@ -190,6 +230,62 @@ export class SceneManager {
     }))
     this.scene.add(this.dust)
 
+    // 雨：斜落的雨丝（线段），每帧整体下移并循环
+    this.rainSeeds = new Float32Array(RAIN_COUNT * 3)
+    const rainPos = new Float32Array(RAIN_COUNT * 6)
+    for (let i = 0; i < RAIN_COUNT; i++) {
+      this.rainSeeds[i * 3] = (Math.random() - 0.5) * WEATHER_SPAN * 2
+      this.rainSeeds[i * 3 + 1] = Math.random() * 26
+      this.rainSeeds[i * 3 + 2] = (Math.random() - 0.5) * WEATHER_SPAN * 2
+    }
+    const rainGeo = new THREE.BufferGeometry()
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3))
+    this.rain = new THREE.LineSegments(rainGeo, new THREE.LineBasicMaterial({
+      color: 0xc4d6e4, transparent: true, opacity: 0.42, depthWrite: false,
+    }))
+    this.rain.visible = false
+    this.rain.frustumCulled = false
+    this.scene.add(this.rain)
+
+    // 雪：缓慢飘落、横向轻摆的柔白圆点
+    this.snowSeeds = new Float32Array(SNOW_COUNT * 4)
+    const snowPos = new Float32Array(SNOW_COUNT * 3)
+    for (let i = 0; i < SNOW_COUNT; i++) {
+      this.snowSeeds[i * 4] = (Math.random() - 0.5) * WEATHER_SPAN * 2
+      this.snowSeeds[i * 4 + 1] = Math.random() * 24
+      this.snowSeeds[i * 4 + 2] = (Math.random() - 0.5) * WEATHER_SPAN * 2
+      this.snowSeeds[i * 4 + 3] = Math.random() * Math.PI * 2
+    }
+    const snowGeo = new THREE.BufferGeometry()
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3))
+    const disc = softDiscTexture()
+    this.snow = new THREE.Points(snowGeo, new THREE.PointsMaterial({
+      map: disc, color: 0xf6f9ff, size: 0.22, transparent: true, opacity: 0.92,
+      depthWrite: false, sizeAttenuation: true,
+    }))
+    this.snow.visible = false
+    this.snow.frustumCulled = false
+    this.scene.add(this.snow)
+
+    // 低空浮雾：大颗柔边雾团缓慢横移
+    this.mistSeeds = new Float32Array(MIST_COUNT * 4)
+    const mistPos = new Float32Array(MIST_COUNT * 3)
+    for (let i = 0; i < MIST_COUNT; i++) {
+      this.mistSeeds[i * 4] = (Math.random() - 0.5) * WEATHER_SPAN * 2.2
+      this.mistSeeds[i * 4 + 1] = 0.6 + Math.random() * 4.5
+      this.mistSeeds[i * 4 + 2] = (Math.random() - 0.5) * WEATHER_SPAN * 2.2
+      this.mistSeeds[i * 4 + 3] = Math.random() * Math.PI * 2
+    }
+    const mistGeo = new THREE.BufferGeometry()
+    mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos, 3))
+    this.mist = new THREE.Points(mistGeo, new THREE.PointsMaterial({
+      map: disc, color: 0xd8d4cc, size: 6.5, transparent: true, opacity: 0.13,
+      depthWrite: false, sizeAttenuation: true,
+    }))
+    this.mist.visible = false
+    this.mist.frustumCulled = false
+    this.scene.add(this.mist)
+
     // 拆解引导线：串联各营造单元的序号标高
     const guideGeo = new THREE.BufferGeometry()
     guideGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3))
@@ -325,27 +421,51 @@ export class SceneManager {
 
   get isAutoRotate(): boolean { return this.autoRotate }
 
-  applyTimeOfDay(t: TimeOfDay): void {
-    this.timeOfDay = t
-    const c = LIGHTING[t]
-    this.skyMat.uniforms.topColor.value.setHex(c.skyTop)
-    this.skyMat.uniforms.bottomColor.value.setHex(c.skyBottom)
+  private applyAtmosphere(): void {
+    const c = LIGHTING[this.timeOfDay]
+    const w = WEATHER[this.weather]
+    const top = new THREE.Color(c.skyTop)
+    const bottom = new THREE.Color(c.skyBottom)
+    if (w.skyMix > 0) {
+      top.lerp(new THREE.Color(w.skyTop), w.skyMix)
+      bottom.lerp(new THREE.Color(w.skyBottom), w.skyMix)
+    }
+    this.skyMat.uniforms.topColor.value.copy(top)
+    this.skyMat.uniforms.bottomColor.value.copy(bottom)
     this.sun.color.setHex(c.sun)
-    this.sun.intensity = c.sunIntensity
+    this.sun.intensity = c.sunIntensity * w.sunFactor
     this.ambient.color.setHex(c.ambient)
-    this.ambient.intensity = c.ambientIntensity
+    this.ambient.intensity = c.ambientIntensity * w.ambientFactor
     this.rim.color.setHex(c.rim)
-    ;(this.scene.fog as THREE.FogExp2).color.setHex(c.fog)
-    ;(this.dust.material as THREE.PointsMaterial).opacity = c.dust
-    this.renderer.toneMappingExposure = t === 'night' ? 1.35 : 1.15
-    if (t === 'night') {
+    this.rim.intensity = 0.9 * w.rimFactor
+    const fog = this.scene.fog as THREE.FogExp2
+    fog.color.setHex(c.fog)
+    if (w.fogMix > 0) fog.color.lerp(new THREE.Color(w.fogColor), w.fogMix)
+    fog.density = w.fogDensity
+    ;(this.dust.material as THREE.PointsMaterial).opacity = c.dust * w.dustFactor
+    this.renderer.toneMappingExposure = (this.timeOfDay === 'night' ? 1.35 : 1.15) + w.exposure
+    if (this.timeOfDay === 'night') {
       this.sun.position.set(-9, 14, -7)
     } else {
       this.sun.position.set(12, 17, 9)
     }
+    this.rain.visible = w.rain
+    this.snow.visible = w.snow
+    this.mist.visible = w.mist
+  }
+
+  applyTimeOfDay(t: TimeOfDay): void {
+    this.timeOfDay = t
+    this.applyAtmosphere()
+  }
+
+  applyWeather(w: Weather): void {
+    this.weather = WEATHER[w] ? w : 'clear'
+    this.applyAtmosphere()
   }
 
   get currentTime(): TimeOfDay { return this.timeOfDay }
+  get currentWeather(): Weather { return this.weather }
 
   /** 世界坐标 -> 屏幕像素坐标；结构拆解时热点随所属营造单元同步偏移 */
   project(point: [number, number, number], layerId?: LayerId): { x: number; y: number; visible: boolean } {
@@ -397,8 +517,65 @@ export class SceneManager {
 
     this.dust.rotation.y = t * 0.006
     this.dust.position.y = Math.sin(t * 0.2) * 0.12
+    this.updateWeather(dt, t)
     this.controls.update()
     this.renderer.render(this.scene, this.camera)
+  }
+
+  private updateWeather(dt: number, t: number): void {
+    const w = WEATHER[this.weather]
+    if (w.rain) {
+      const attr = this.rain.geometry.getAttribute('position') as THREE.BufferAttribute
+      const arr = attr.array as Float32Array
+      const fall = 19 * dt
+      for (let i = 0; i < RAIN_COUNT; i++) {
+        const s = i * 3
+        let y = this.rainSeeds[s + 1] - fall
+        if (y < 0) {
+          y += 26
+          this.rainSeeds[s] = (Math.random() - 0.5) * WEATHER_SPAN * 2
+          this.rainSeeds[s + 2] = (Math.random() - 0.5) * WEATHER_SPAN * 2
+        }
+        this.rainSeeds[s + 1] = y
+        const x = this.rainSeeds[s], z = this.rainSeeds[s + 2]
+        const o = i * 6
+        arr[o] = x; arr[o + 1] = y; arr[o + 2] = z
+        arr[o + 3] = x - 0.16; arr[o + 4] = y - 0.72; arr[o + 5] = z - 0.06
+      }
+      attr.needsUpdate = true
+    }
+    if (w.snow) {
+      const attr = this.snow.geometry.getAttribute('position') as THREE.BufferAttribute
+      const arr = attr.array as Float32Array
+      const fall = 1.7 * dt
+      for (let i = 0; i < SNOW_COUNT; i++) {
+        const s = i * 4
+        let y = this.snowSeeds[s + 1] - fall
+        if (y < 0) {
+          y += 24
+          this.snowSeeds[s] = (Math.random() - 0.5) * WEATHER_SPAN * 2
+          this.snowSeeds[s + 2] = (Math.random() - 0.5) * WEATHER_SPAN * 2
+        }
+        this.snowSeeds[s + 1] = y
+        const phase = this.snowSeeds[s + 3]
+        arr[i * 3] = this.snowSeeds[s] + Math.sin(t * 1.1 + phase) * 0.7
+        arr[i * 3 + 1] = y
+        arr[i * 3 + 2] = this.snowSeeds[s + 2] + Math.cos(t * 0.8 + phase) * 0.5
+      }
+      attr.needsUpdate = true
+    }
+    if (w.mist) {
+      const attr = this.mist.geometry.getAttribute('position') as THREE.BufferAttribute
+      const arr = attr.array as Float32Array
+      for (let i = 0; i < MIST_COUNT; i++) {
+        const s = i * 4
+        const phase = this.mistSeeds[s + 3]
+        arr[i * 3] = this.mistSeeds[s] + Math.sin(t * 0.12 + phase) * 2.5
+        arr[i * 3 + 1] = this.mistSeeds[s + 1] + Math.sin(t * 0.25 + phase) * 0.2
+        arr[i * 3 + 2] = this.mistSeeds[s + 2] + Math.cos(t * 0.1 + phase) * 2.0
+      }
+      attr.needsUpdate = true
+    }
   }
 
   dispose(): void {

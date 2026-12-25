@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { Architecture } from '@/types'
-import { SceneManager, type CameraPreset, type TimeOfDay } from '@/engine/SceneManager'
+import { SceneManager, type CameraPreset, type TimeOfDay, type Weather } from '@/engine/SceneManager'
 import { buildArchitecture, type BuiltArchitecture, type LayerId } from '@/engine/ArchitectureFactory'
 import { categoryName, roofName, regionName } from '@/data/atlas'
 
@@ -9,6 +9,7 @@ const props = defineProps<{
   architecture: Architecture | null
   explode: number
   timeOfDay: TimeOfDay
+  weather: Weather
   cameraPreset: CameraPreset
   activeHotspot: string
 }>()
@@ -16,6 +17,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:explode': [v: number]
   'update:timeOfDay': [v: TimeOfDay]
+  'update:weather': [v: Weather]
   'update:cameraPreset': [v: CameraPreset]
   hotspot: [id: string]
 }>()
@@ -36,6 +38,12 @@ const times: { id: TimeOfDay; label: string; icon: string }[] = [
   { id: 'day', label: '日间', icon: '☀' },
   { id: 'dusk', label: '暮色', icon: '◑' },
   { id: 'night', label: '夜色', icon: '☾' },
+]
+const weathers: { id: Weather; label: string; icon: string }[] = [
+  { id: 'clear', label: '晴朗', icon: '☼' },
+  { id: 'rain', label: '烟雨', icon: '☂' },
+  { id: 'snow', label: '落雪', icon: '❄' },
+  { id: 'fog', label: '云岚', icon: '≋' },
 ]
 
 const projected = reactive<Record<string, { x: number; y: number; visible: boolean }>>({})
@@ -59,6 +67,7 @@ onMounted(() => {
   scene = new SceneManager(host.value)
   scene.setCameraPreset(props.cameraPreset)
   scene.applyTimeOfDay(props.timeOfDay)
+  scene.applyWeather(props.weather)
   if (props.architecture) load(props.architecture)
   tick()
 })
@@ -78,6 +87,7 @@ function load(a: Architecture) {
 watch(() => props.architecture, a => { if (a) load(a) })
 watch(() => props.explode, v => { if (scene) scene.explode = v })
 watch(() => props.timeOfDay, v => scene?.applyTimeOfDay(v))
+watch(() => props.weather, v => scene?.applyWeather(v))
 watch(() => props.cameraPreset, v => scene?.setCameraPreset(v))
 watch(() => props.activeHotspot, id => {
   const h = props.architecture?.hotspots.find(x => x.id === id)
@@ -114,6 +124,12 @@ function pickHotspot(id: string) {
         >{{ p.label }}</button>
       </div>
       <div class="tool-group right">
+        <span class="tool-label">天气</span>
+        <button
+          v-for="w in weathers" :key="w.id"
+          class="btn sm icon weather-btn" :class="{ active: weather === w.id }"
+          :title="w.label" @click="emit('update:weather', w.id)"
+        >{{ w.icon }}</button>
         <button class="btn sm icon" :class="{ active: spinning }" title="自动旋转" @click="toggleSpin">⟲</button>
         <button class="btn sm" @click="cycleTime">
           <span class="time-icon">{{ times.find(t => t.id === timeOfDay)?.icon }}</span>
@@ -199,6 +215,8 @@ function pickHotspot(id: string) {
 .tool-label { font-size: 10px; letter-spacing: .2em; color: var(--gold-dim); margin-right: 6px; }
 .tool-group.right { margin-left: auto; }
 .time-icon { font-size: 14px; line-height: 1; }
+.weather-btn { font-size: 13px; line-height: 1; }
+@media (max-width: 920px) { .tool-group.right .tool-label { display: none; } }
 
 .layer-tag {
   position: absolute;

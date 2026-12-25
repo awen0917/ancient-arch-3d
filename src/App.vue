@@ -8,7 +8,7 @@ import TimelineBar from '@/components/TimelineBar.vue'
 import RoofAtlas from '@/components/RoofAtlas.vue'
 import { loadAtlas } from '@/data/atlas'
 import type { Architecture, AtlasData, Filters } from '@/types'
-import type { CameraPreset, TimeOfDay } from '@/engine/SceneManager'
+import type { CameraPreset, TimeOfDay, Weather } from '@/engine/SceneManager'
 
 const atlas = ref<AtlasData>({ meta: { title: '', subtitle: '', version: '', description: '', categories: [], regions: [], systems: [], roofTypes: [] }, architectures: [] })
 const ready = ref(false)
@@ -16,6 +16,7 @@ const activeId = ref('')
 const filters = reactive<Filters>({ query: '', category: '', region: '', system: '', roof: '', era: '' })
 const explode = ref(0)
 const timeOfDay = ref<TimeOfDay>('dusk')
+const weather = ref<Weather>('clear')
 const cameraPreset = ref<CameraPreset>('hero')
 const activeHotspot = ref('')
 const atlasOpen = ref(false)
@@ -51,13 +52,15 @@ const current = computed<Architecture | null>(() =>
 watch(filtered, list => {
   if (list.length && !list.some(a => a.id === activeId.value)) activeId.value = list[0].id
 })
-// 可分享的视图参数：?explode=80&view=front&tod=day
+// 可分享的视图参数：?explode=80&view=front&tod=day&weather=rain
 const params = new URLSearchParams(location.search)
 const initialExplode = Math.min(1, Math.max(0, (Number(params.get('explode')) || 0) / 100))
 const initialView = params.get('view') as CameraPreset | null
 const initialTod = params.get('tod') as TimeOfDay | null
+const initialWeather = params.get('weather') as Weather | null
 if (initialView) cameraPreset.value = initialView
 if (initialTod) timeOfDay.value = initialTod
+if (initialWeather && ['clear', 'rain', 'snow', 'fog'].includes(initialWeather)) weather.value = initialWeather
 let firstPick = true
 watch(() => current.value?.id, () => {
   activeHotspot.value = ''
@@ -109,9 +112,10 @@ function pickRoof(id: string) {
       />
 
       <ViewerStage
-        :architecture="current" :explode="explode" :time-of-day="timeOfDay"
+        :architecture="current" :explode="explode" :time-of-day="timeOfDay" :weather="weather"
         :camera-preset="cameraPreset" :active-hotspot="activeHotspot"
         @update:explode="explode = $event" @update:time-of-day="timeOfDay = $event"
+        @update:weather="weather = $event"
         @update:camera-preset="cameraPreset = $event" @hotspot="activeHotspot = $event"
       />
 
