@@ -8,13 +8,21 @@ interface SplashSpot {
   speed: number
 }
 
+interface SampleTri {
+  a: THREE.Vector3
+  b: THREE.Vector3
+  c: THREE.Vector3
+  normal: THREE.Vector3
+  area: number
+}
+
 const FWD = new THREE.Vector3(0, 0, 1)
-const SPLASH_COUNT = 180
+const SPLASH_COUNT = 150
 const DROPS_PER_SPOT = 2
 
 /**
  * 建筑表面的雨雪物理效果：
- * - 积雪：扫描朝上的三角形，沿重力方向抬高并铺一层白雪，挂到原构件父节点随拆解移动；
+ * - 积雪：按拆解单元合并朝上三角形生成雪壳，挂到单元下随拆解移动（每单元仅 1 个 draw call）；
  * - 水花：在朝上表面按面积采样落点，雨滴砸下时激起扩散水圈与上跳水珠。
  */
 export class SurfaceWeatherEffects {
@@ -25,6 +33,7 @@ export class SurfaceWeatherEffects {
   private drops: THREE.Points
   private spots: SplashSpot[] = []
   private dummy = new THREE.Object3D()
+  private q = new THREE.Quaternion()
   private snowLevel = 0
   private splashLevel = 0
 
@@ -35,90 +44,87 @@ export class SurfaceWeatherEffects {
     })
 
     root.updateMatrixWorld(true)
-    const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert()
+    const sampleTris: SampleTri[] = []
+    // 复用的临时向量，避免逐三角形分配
+    const v0 = new THREE.Vector3(), v1 = new THREE.Vector3(), v2 = new THREE.Vector3()
+    const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), cross = new THREE.Vector3()
+    const m = new THREE.Matrix4(), unitInv = new THREE.Matrix4()
 
-    // 收集结构层（不含配景）中的全部 Mesh 及其朝上三角形
-    const surfaces: { mesh: THREE.Mesh; tri: [THREE.Vector3, THREE.Vector3, THREE.Vector3]; normal: THREE.Vector3; area: number }[] = []
     for (const unit of units) {
+      // 单元相对 root 只有纵向位移，按 unit 局部空间合并雪壳即可与单元同步
+      unitInv.copy(unit.group.matrixWorld).invert()
+      const out: number[] = []
       unit.group.traverse(obj => {
         if (!(obj instanceof THREE.Mesh) || !obj.geometry) return
-        const g = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry
+        const g = obj.geometry
         const pos = g.getAttribute('position')
-        if (!pos) { if (g !== obj.geometry) g.dispose(); return }
-        for (let i = 0; i + 2 < pos.count; i += 3) {
-          const a = new THREE.Vector3().fromBufferAttribute(pos, i)
-          const b = new THREE.Vector3().fromBufferAttribute(pos, i + 1)
-          const c = new THREE.Vector3().fromBufferAttribute(pos, i + 2)
-          const ab = b.clone().sub(a), ac = c.clone().sub(a)
-          const cross = ab.cross(ac)
-          const area = cross.length() * 0.5
+        if (!pos) return
+        const index = g.index
+        const triCount = Math.floor((index ? index.count : pos.count) / 3)
+        m.multiplyMatrices(unitInv, obj.matrixWorld)
+        for (let t = 0; t < triCount; t++) {
+          const i0 = index ? index.getX(t * 3) : t * 3
+          const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1
+          const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2
+          v0.fromBufferAttribute(pos, i0).applyMatrix4(m)
+          v1.fromBufferAttribute(pos, i1).applyMatrix4(m)
+          v2.fromBufferAttribute(pos, i2).applyMatrix4(m)
+          e1.subVectors(v1, v0)
+          e2.subVectors(v2, v0)
+          cross.crossVectors(e1, e2)
+          const len = cross.length()
+          const area = len * 0.5
           if (area < 1e-5) continue
-          const ny = Math.abs(cross.y) / (area * 2)
+          const ny = Math.abs(cross.y) / len
           if (ny < 0.45) continue
-          surfaces.push({ mesh: obj, tri: [a, b, c], normal: cross.normalize(), area })
+          const lift = 0.018 + ny * 0.05
+          out.push(
+            v0.x, v0.y + lift, v0.z,
+            v1.x, v1.y + lift, v1.z,
+            v2.x, v2.y + lift, v2.z,
+          )
+          sampleTris.push({
+            a: v0.clone(), b: v1.clone(), c: v2.clone(),
+            normal: cross.clone().divideScalar(len),
+            area,
+          })
         }
-        if (g !== obj.geometry) g.dispose()
       })
-    }
-
-    // 积雪：按源 Mesh 分组，复用其局部顶点与变换，挂到同一父节点
-    const byMesh = new Map<THREE.Mesh, { tri: [THREE.Vector3, THREE.Vector3, THREE.Vector3]; normal: THREE.Vector3 }[]>()
-    for (const s of surfaces) {
-      const arr = byMesh.get(s.mesh) ?? []
-      arr.push({ tri: s.tri, normal: s.normal })
-      byMesh.set(s.mesh, arr)
-    }
-    for (const [mesh, tris] of byMesh) {
-      const out: number[] = []
-      for (const { tri, normal } of tris) {
-        // 越平缓积雪越厚（沿重力方向抬升，避免薄壳绕序差异）
-        const lift = 0.018 + Math.abs(normal.y) * 0.05
-        for (const p of tri) out.push(p.x, p.y + lift, p.z)
-      }
+      if (!out.length) continue
       const geo = new THREE.BufferGeometry()
       geo.setAttribute('position', new THREE.Float32BufferAttribute(out, 3))
       geo.computeVertexNormals()
       const snow = new THREE.Mesh(geo, this.snowMat)
-      snow.position.copy(mesh.position)
-      snow.quaternion.copy(mesh.quaternion)
-      snow.scale.copy(mesh.scale)
       snow.renderOrder = 1
       snow.visible = false
       snow.name = 'surface-snow'
-      ;(mesh.parent ?? root).add(snow)
+      unit.group.add(snow)
       this.snowMeshes.push(snow)
     }
 
-    // 水花落点：按面积加权随机采样，转到 root 局部空间
-    const totalArea = surfaces.reduce((s, x) => s + x.area, 0)
+    // 水花落点：按面积加权随机采样（unit 空间在 explode=0 时即 root 空间）
+    const totalArea = sampleTris.reduce((s, x) => s + x.area, 0)
     if (totalArea > 0) {
-      const meshToRoot = new THREE.Matrix4()
       for (let i = 0; i < SPLASH_COUNT; i++) {
         let r = Math.random() * totalArea
-        let pick = surfaces[surfaces.length - 1]
-        for (const s of surfaces) {
+        let pick = sampleTris[sampleTris.length - 1]
+        for (const s of sampleTris) {
           r -= s.area
           if (r <= 0) { pick = s; break }
         }
-        // 三角形内均匀采样
         let u = Math.random(), v = Math.random()
         if (u + v > 1) { u = 1 - u; v = 1 - v }
-        const [a, b, c] = pick.tri
-        const local = a.clone().addScaledVector(b.clone().sub(a), u).addScaledVector(c.clone().sub(a), v)
-        meshToRoot.multiplyMatrices(rootInv, pick.mesh.matrixWorld)
-        const normal = pick.normal.clone().transformDirection(meshToRoot).normalize()
+        const normal = pick.normal.clone()
         if (normal.y < 0) normal.negate()
-        this.spots.push({
-          pos: local.applyMatrix4(meshToRoot),
-          normal,
-          phase: Math.random(),
-          speed: 1.1 + Math.random() * 0.8,
-        })
+        const pos = pick.a.clone()
+          .addScaledVector(e1.subVectors(pick.b, pick.a), u)
+          .addScaledVector(e2.subVectors(pick.c, pick.a), v)
+        this.spots.push({ pos, normal, phase: Math.random(), speed: 1.1 + Math.random() * 0.8 })
       }
     }
 
     // 扩散水圈
-    const ringGeo = new THREE.RingGeometry(0.04, 0.095, 12)
+    const ringGeo = new THREE.RingGeometry(0.04, 0.095, 10)
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xdcecf6, transparent: true, opacity: 0.55,
       side: THREE.DoubleSide, depthWrite: false,
@@ -166,22 +172,19 @@ export class SurfaceWeatherEffects {
     ringMat.opacity = 0.55 * this.splashLevel
     dropMat.opacity = 0.85 * this.splashLevel
     const dropArr = (this.drops.geometry.getAttribute('position') as THREE.BufferAttribute).array as Float32Array
-    const q = new THREE.Quaternion()
 
     for (let i = 0; i < this.spots.length; i++) {
       const s = this.spots[i]
       s.phase = (s.phase + dt * s.speed) % 1
       const life = s.phase
-      // 水圈：先扩后收，末期归零淡出
       const scale = life < 0.75 ? 0.35 + (life / 0.75) * 1.5 : (1 - (life - 0.75) / 0.25) * 0.2
       this.dummy.position.copy(s.pos).addScaledVector(s.normal, 0.025)
-      q.setFromUnitVectors(FWD, s.normal)
-      this.dummy.quaternion.copy(q)
+      this.q.setFromUnitVectors(FWD, s.normal)
+      this.dummy.quaternion.copy(this.q)
       this.dummy.scale.setScalar(Math.max(0.001, scale))
       this.dummy.updateMatrix()
       this.rings.setMatrixAt(i, this.dummy.matrix)
 
-      // 水珠：抛物线上跳
       for (let d = 0; d < DROPS_PER_SPOT; d++) {
         const k = (i * DROPS_PER_SPOT + d) * 3
         if (life < 0.55) {

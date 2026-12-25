@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Architecture } from '@/types'
 import { SceneManager, type CameraPreset, type TimeOfDay, type Weather } from '@/engine/SceneManager'
 import { buildArchitecture, type BuiltArchitecture, type LayerId } from '@/engine/ArchitectureFactory'
@@ -31,7 +31,6 @@ const music = new AmbientMusic()
 const musicOn = ref(false)
 const moodLabel = ref('')
 function syncMood() { moodLabel.value = music.moodLabel }
-let raf = 0
 
 const presets: { id: CameraPreset; label: string }[] = [
   { id: 'hero', label: '全景' },
@@ -52,45 +51,66 @@ const weathers: { id: Weather; label: string; icon: string }[] = [
   { id: 'fog', label: '云岚', icon: '≋' },
 ]
 
-const projected = reactive<Record<string, { x: number; y: number; visible: boolean }>>({})
-const explodeLabels = reactive<Record<string, { label: string; order: number; x: number; y: number; visible: boolean }>>({})
+const hotspotEls = new Map<string, HTMLElement>()
+const labelEls = new Map<string, HTMLElement>()
+const labelMeta = ref<{ id: string; label: string; order: number }[]>([])
 const spinning = ref(true)
 
-function tick() {
-  raf = requestAnimationFrame(tick)
+function setHotspotEl(id: string, el: unknown) {
+  if (el instanceof HTMLElement) hotspotEls.set(id, el)
+  else hotspotEls.delete(id)
+}
+function setLabelEl(id: string, el: unknown) {
+  if (el instanceof HTMLElement) labelEls.set(id, el)
+  else labelEls.delete(id)
+}
+
+// 每帧由 SceneManager 的渲染循环驱动，直接改 DOM 样式，不触发 Vue 响应式
+function syncOverlay() {
   if (!scene || !props.architecture) return
   for (const h of props.architecture.hotspots) {
+    const el = hotspotEls.get(h.id)
+    if (!el) continue
     const p = scene.project(h.position, h.layer as LayerId)
-    projected[h.id] = p
+    el.style.left = p.x + 'px'
+    el.style.top = p.y + 'px'
+    el.style.opacity = p.visible ? '1' : '0'
   }
+  if (props.explode <= 0.05) return
   for (const l of scene.getExplodeLabels()) {
-    explodeLabels[l.id] = { label: l.label, order: l.order, x: l.x, y: l.y, visible: l.visible }
+    const el = labelEls.get(l.id)
+    if (!el) continue
+    el.style.left = l.x + 'px'
+    el.style.top = l.y + 'px'
+    el.style.opacity = l.visible ? '1' : '0'
   }
 }
 
 onMounted(() => {
   if (!host.value) return
   scene = new SceneManager(host.value)
+  scene.setFrameCallback(syncOverlay)
   scene.setCameraPreset(props.cameraPreset)
   scene.applyTimeOfDay(props.timeOfDay)
   scene.applyWeather(props.weather)
   music.setScene(props.architecture, props.weather, props.timeOfDay)
   syncMood()
   if (props.architecture) load(props.architecture)
-  tick()
 })
 
 onBeforeUnmount(() => {
-  cancelAnimationFrame(raf)
   music.dispose()
   scene?.dispose()
   scene = null
+  hotspotEls.clear()
+  labelEls.clear()
 })
 
 function load(a: Architecture) {
   if (!scene) return
   current = buildArchitecture(a)
   scene.setArchitecture(current)
+  labelMeta.value = scene.getLabelMeta()
 }
 
 watch(() => props.architecture, a => {
@@ -171,9 +191,8 @@ function pickHotspot(id: string) {
     <!-- 拆解层标注 -->
     <template v-if="explode > 0.05">
       <div
-        v-for="(l, id) in explodeLabels" :key="'layer-' + id"
-        class="layer-tag" :class="{ on: l.visible }"
-        :style="{ left: l.x + 'px', top: l.y + 'px' }"
+        v-for="l in labelMeta" :key="'layer-' + l.id"
+        :ref="el => setLabelEl(l.id, el)" class="layer-tag"
       >
         <span class="layer-num">{{ String(l.order + 1).padStart(2, '0') }}</span>
         <span class="layer-text">{{ l.label }}</span>
@@ -183,12 +202,8 @@ function pickHotspot(id: string) {
     <!-- 结构热点 -->
     <div
       v-for="h in architecture?.hotspots ?? []" :key="h.id"
+      :ref="el => setHotspotEl(h.id, el)"
       class="hotspot" :class="{ on: activeHotspot === h.id }"
-      :style="{
-        left: (projected[h.id]?.x ?? -999) + 'px',
-        top: (projected[h.id]?.y ?? -999) + 'px',
-        opacity: projected[h.id]?.visible ? 1 : 0,
-      }"
       @click="pickHotspot(h.id)"
     >
       <span class="pulse" />
@@ -261,11 +276,9 @@ function pickHotspot(id: string) {
   border: 1px solid rgba(206,172,108,.28);
   border-left: 2px solid var(--gold);
   opacity: 0;
-  transition: opacity .25s;
   white-space: nowrap;
   z-index: 4;
 }
-.layer-tag.on { opacity: 1; }
 .layer-num { font-family: var(--serif); font-size: 9px; color: var(--gold); }
 .layer-text { font-size: 10px; letter-spacing: .06em; color: #e6d9c0; }
 
@@ -274,7 +287,6 @@ function pickHotspot(id: string) {
   transform: translate(-50%, -50%);
   pointer-events: auto;
   cursor: pointer;
-  transition: opacity .2s;
   z-index: 5;
 }
 .hotspot .pulse {

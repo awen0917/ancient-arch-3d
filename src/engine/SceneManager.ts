@@ -46,9 +46,9 @@ const WEATHER: Record<Weather, {
   fog:   { skyMix: 0.74, skyTop: 0x8d8b84, skyBottom: 0xc2bdb2, fogMix: 0.8, fogColor: 0xb9b3a6, fogDensity: 0.048, sunFactor: 0.45, ambientFactor: 0.92, rimFactor: 0.35, exposure: -0.02, dustFactor: 0, rain: false, snow: false, mist: true },
 }
 
-const RAIN_COUNT = 1000
-const SNOW_COUNT = 900
-const MIST_COUNT = 70
+const RAIN_COUNT = 560
+const SNOW_COUNT = 480
+const MIST_COUNT = 48
 const WEATHER_SPAN = 20
 
 function softDiscTexture(): THREE.CanvasTexture {
@@ -88,6 +88,11 @@ export class SceneManager {
   private autoRotate = true
   private timeOfDay: TimeOfDay = 'dusk'
   private weather: Weather = 'clear'
+  private frameCallback: (() => void) | null = null
+  private hidden = false
+  private perfSamples = 0
+  private perfAccum = 0
+  private quality = 1
   private rain: THREE.LineSegments
   private snow: THREE.Points
   private mist: THREE.Points
@@ -107,7 +112,7 @@ export class SceneManager {
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
     this.renderer.setSize(w, h)
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.15
@@ -174,7 +179,7 @@ export class SceneManager {
     this.sun = new THREE.DirectionalLight(0xffb06a, 2.7)
     this.sun.position.set(12, 17, 9)
     this.sun.castShadow = true
-    this.sun.shadow.mapSize.set(2048, 2048)
+    this.sun.shadow.mapSize.set(1024, 1024)
     this.sun.shadow.camera.near = 1
     this.sun.shadow.camera.far = 60
     this.sun.shadow.camera.left = -15
@@ -302,8 +307,28 @@ export class SceneManager {
 
     this.applyTimeOfDay('dusk')
     this.onResize = this.onResize.bind(this)
+    this.onVisibility = this.onVisibility.bind(this)
     window.addEventListener('resize', this.onResize)
+    document.addEventListener('visibilitychange', this.onVisibility)
     this.animate()
+  }
+
+  private onVisibility(): void {
+    this.hidden = document.hidden
+    if (!this.hidden) {
+      this.clock.getDelta()
+      if (!this.raf) this.animate()
+    } else {
+      cancelAnimationFrame(this.raf)
+      this.raf = 0
+    }
+  }
+
+  setFrameCallback(cb: (() => void) | null): void { this.frameCallback = cb }
+
+  /** 拆解层标注的静态元数据（仅随建筑变化，不含逐帧坐标） */
+  getLabelMeta(): { id: string; label: string; order: number }[] {
+    return this.built?.plan.units.map(u => ({ id: u.id, label: u.label, order: u.order })) ?? []
   }
 
   private onResize(): void {
@@ -321,10 +346,17 @@ export class SceneManager {
     this.roofMats = []
     if (this.built) {
       this.scene.remove(this.built.root)
+      const mats = new Set<THREE.Material>()
       this.built.root.traverse(o => {
         const m = o as THREE.Mesh
         if (m.geometry) m.geometry.dispose()
+        if (m.material) {
+          if (Array.isArray(m.material)) m.material.forEach(x => mats.add(x))
+          else mats.add(m.material)
+        }
       })
+      // 纹理由 textures.ts 全局缓存共享，只释放材质本身
+      mats.forEach(m => m.dispose())
     }
     this.built = built
     this.scene.add(built.root)
@@ -527,9 +559,32 @@ export class SceneManager {
   }
 
   private animate = (): void => {
+    if (this.hidden) { this.raf = 0; return }
     this.raf = requestAnimationFrame(this.animate)
     const dt = Math.min(this.clock.getDelta(), 0.05)
     const t = this.clock.elapsedTime
+
+    // 自适应分辨率：连续掉帧时降像素比与阴影，稳住交互流畅度
+    this.perfAccum += dt
+    this.perfSamples++
+    if (this.perfSamples >= 45) {
+      const avg = this.perfAccum / this.perfSamples
+      if (avg > 0.028 && this.quality > 0.7) {
+        this.quality = 0.7
+        this.renderer.setPixelRatio(1)
+        this.sun.shadow.mapSize.set(512, 512)
+        this.sun.shadow.map?.dispose()
+        this.sun.shadow.map = null
+      } else if (avg < 0.018 && this.quality < 1) {
+        this.quality = 1
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
+        this.sun.shadow.mapSize.set(1024, 1024)
+        this.sun.shadow.map?.dispose()
+        this.sun.shadow.map = null
+      }
+      this.perfAccum = 0
+      this.perfSamples = 0
+    }
 
     if (this.transition) {
       const k = 1 - Math.pow(0.001, dt)
@@ -553,6 +608,7 @@ export class SceneManager {
     })
     this.controls.update()
     this.renderer.render(this.scene, this.camera)
+    this.frameCallback?.()
   }
 
   private updateWeather(dt: number, t: number): void {
@@ -613,7 +669,10 @@ export class SceneManager {
 
   dispose(): void {
     cancelAnimationFrame(this.raf)
+    this.raf = 0
     window.removeEventListener('resize', this.onResize)
+    document.removeEventListener('visibilitychange', this.onVisibility)
+    this.frameCallback = null
     this.surfaceFx?.dispose()
     this.surfaceFx = null
     this.controls.dispose()
